@@ -1,31 +1,13 @@
-硬件基于基于ESP32S3CAM开发板，代码基于bread-compact-wifi-lcd修改
-使用的摄像头是OV2640
-注意因为摄像头占用IO较多，所以占用了ESP32S3的USB 19 20两个引脚
-连线方式参考config.h文件中对引脚的定义
+基于 ESP32-S3CAM 开发板，搭配 OV2640 摄像头和 ST7735 128×160 LCD。
 
- 
-# 编译配置命令
+本固件将 LCD 设置为横屏显示（逻辑分辨率 160×128），摄像头方向保持默认。
+摄像头会占用 ESP32-S3 的 USB GPIO19/20；LCD SPI 也复用 GPIO19/20，因此接入 LCD 时不能使用这些引脚进行 USB 调试。引脚分配请参照 `config.h`。
 
-**配置编译目标为 ESP32S3：**
+## 编译和烧录
 
-```bash
-idf.py set-target esp32s3
-```
-
-**打开 menuconfig：**
+在项目根目录执行：
 
 ```bash
-idf.py menuconfig
-```
-
-**选择板子：**
-
-```bash
-Xiaozhi Assistant -> Board Type ->面包板新版接线（WiFi）+ LCD + Camera
-```
-
-**编译烧入：**
-
-```bash
+python3 scripts/build.py bread-compact-wifi-s3cam --name bread-compact-wifi-s3cam
 idf.py build flash
 ```
