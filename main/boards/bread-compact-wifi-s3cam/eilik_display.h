@@ -11,6 +11,7 @@
 #include <string>
 #include <algorithm>
 #include <cctype>
+#include <memory>
 
 class EilikDisplay : public SpiLcdDisplay {
 private:
@@ -248,10 +249,9 @@ public:
         }
     }
 
-    // Correct ESP-IDF XiaoZhi signature to hide camera preview popups
-    void SetPreviewImage(const lv_img_dsc_t* img_dsc) override {}
+    virtual void SetPreviewImage(std::unique_ptr<LvglImage> image) override {}
 
-    void SetStatus(const char* status) override {
+    virtual void SetStatus(const char* status) override {
         SpiLcdDisplay::SetStatus(status);
         if (!face_box_ || !status) return;
 
@@ -271,7 +271,7 @@ public:
             is_listening_ = true;
             ResetAccessories();
             StyleEyes(lv_color_hex(0x00FF88), lv_color_hex(0x007744), 34, 36, 14);
-  lv_obj_set_style_bg_color(mouth_, lv_color_hex(0x00FF88), 0);
+            lv_obj_set_style_bg_color(mouth_, lv_color_hex(0x00FF88), 0);
 lv_obj_set_size(mouth_, 12, 6);
 } else if (st.find("speak") != std::string::npos) {
 is_standby_ = false;
@@ -282,9 +282,9 @@ SetEmotion("neutral");
 }
 }
 }
-void SetEmotion(const char* emotion) override {
-SpiLcdDisplay::SetEmotion(emotion);
-if (!face_box_ || !emotion) return;
+virtual bool SetEmotion(const char* emotion) override {
+bool base_ok = SpiLcdDisplay::SetEmotion(emotion);
+if (!face_box_ || !emotion) return base_ok;
 DisplayLockGuard lock(this);
 is_standby_ = false;
 ResetAccessories();
@@ -360,6 +360,7 @@ lv_obj_set_style_radius(mouth_, 5, 0);
 } else {
 StyleEyes(cyan, dark_cyan, 32, 34, 14);
 }
+return true;
 }
 };
 #endif
