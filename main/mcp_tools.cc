@@ -480,7 +480,7 @@ void McpServer::AddUserOnlyTools() {
                 return true;
             });
 
-        AddUserOnlyTool(
+        AddTool(
             "self.screen.preview_image", "Preview an image on the screen",
             PropertyList({Property("url", kPropertyTypeString)}),
             [display](const PropertyList& properties) -> ToolResult {
