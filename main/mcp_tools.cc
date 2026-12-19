@@ -479,6 +479,7 @@ void McpServer::AddUserOnlyTools() {
                 ESP_LOGI(TAG, "Snapshot screen result: %s", result.c_str());
                 return true;
             });
+#endif  // CONFIG_LV_USE_SNAPSHOT
 
         AddTool(
             "self.screen.preview_image", "Preview an image on the screen",
@@ -528,7 +529,6 @@ void McpServer::AddUserOnlyTools() {
                 display->SetPreviewImage(std::move(image));
                 return true;
             });
-#endif  // CONFIG_LV_USE_SNAPSHOT
     }
 #endif  // HAVE_LVGL
 

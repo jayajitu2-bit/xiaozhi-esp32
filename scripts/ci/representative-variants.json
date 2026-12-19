@@ -29,6 +29,11 @@
       "reason": "Widely used basic S3 LCD configuration"
     },
     {
+      "board": "bread-compact-wifi-s3cam",
+      "name": "bread-compact-wifi-s3cam",
+      "reason": "S3 camera with ST7735 LCD; exercises camera and landscape display configuration"
+    },
+    {
       "board": "nologo/xingzhi-cube-1.54tft-wifi",
       "name": "xingzhi-cube-1.54tft-wifi",
       "reason": "Widely used Xingzhi S3 board with Wi-Fi and LCD"
