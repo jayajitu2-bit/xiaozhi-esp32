@@ -1,21 +1,32 @@
 #include "mcp_tools.h"
 
+#include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <nvs.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iterator>
 
 #include "application.h"
 #include "board.h"
 #include "display.h"
+#include "driver/ledc.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "lvgl_image.h"
 #include "lvgl_theme.h"
 #include "mcp_server.h"
 #include "settings.h"
 #include "web_search_format.h"
+
+#if defined(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM) && CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
+#include "boards/bread-compact-wifi-s3cam/config.h"
+#endif
 
 #define TAG "MCP"
 
@@ -25,6 +36,178 @@ constexpr char kTavilyToolName[] = "self.tavily.web_search";
 constexpr char kTavilyApiKeyNvsKey[] = "tavily_api_key";
 constexpr char kFirecrawlToolName[] = "self.firecrawl.web_search";
 constexpr char kFirecrawlApiKeyNvsKey[] = "firecrawl_key";
+
+#if defined(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM) && CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
+constexpr ledc_mode_t kNeckServoSpeedMode = LEDC_LOW_SPEED_MODE;
+constexpr ledc_timer_t kNeckServoTimer = LEDC_TIMER_3;
+constexpr ledc_channel_t kNeckServoChannel = LEDC_CHANNEL_7;
+constexpr int kNeckServoMinAngle = 10;
+constexpr int kNeckServoMaxAngle = 170;
+constexpr int kNeckServoStepMs = 15;
+constexpr int kNeckServoFrequencyHz = 50;
+constexpr int kNeckServoPeriodUs = 1000000 / kNeckServoFrequencyHz;
+constexpr int kNeckServoMinPulseUs = 500;
+constexpr int kNeckServoMaxPulseUs = 2500;
+
+SemaphoreHandle_t neck_servo_mutex = nullptr;
+int neck_servo_angle = 90;
+bool neck_servo_ready = false;
+
+uint32_t NeckServoDuty(int angle) {
+    const int pulse_us = kNeckServoMinPulseUs +
+                         (angle * (kNeckServoMaxPulseUs - kNeckServoMinPulseUs)) / 180;
+    return static_cast<uint32_t>((pulse_us * 8192) / kNeckServoPeriodUs);
+}
+
+bool SmoothMoveNeck(int target_angle, int duration_ms) {
+    if (!neck_servo_ready || duration_ms < 0 ||
+        xSemaphoreTakeRecursive(neck_servo_mutex, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+
+    target_angle = std::clamp(target_angle, kNeckServoMinAngle, kNeckServoMaxAngle);
+    const int start_angle = neck_servo_angle;
+    const int steps = std::max(1, (duration_ms + kNeckServoStepMs - 1) / kNeckServoStepMs);
+    bool success = true;
+
+    for (int step = 1; step <= steps; ++step) {
+        const float progress = static_cast<float>(step) / steps;
+        const float eased_progress = 1.0f - (1.0f - progress) * (1.0f - progress);
+        const int angle = step == steps
+                              ? target_angle
+                              : static_cast<int>(std::lround(
+                                    start_angle + (target_angle - start_angle) * eased_progress));
+        esp_err_t error = ledc_set_duty(kNeckServoSpeedMode, kNeckServoChannel,
+                                        NeckServoDuty(angle));
+        if (error == ESP_OK) {
+            error = ledc_update_duty(kNeckServoSpeedMode, kNeckServoChannel);
+        }
+        if (error != ESP_OK) {
+            ESP_LOGE(TAG, "Could not move neck servo: %s", esp_err_to_name(error));
+            success = false;
+            break;
+        }
+        neck_servo_angle = angle;
+        if (duration_ms > 0) {
+            vTaskDelay(pdMS_TO_TICKS(kNeckServoStepMs));
+        }
+    }
+
+    xSemaphoreGiveRecursive(neck_servo_mutex);
+    return success;
+}
+
+bool InitializeNeckServo() {
+    neck_servo_mutex = xSemaphoreCreateRecursiveMutex();
+    if (neck_servo_mutex == nullptr) {
+        ESP_LOGE(TAG, "Could not create neck servo mutex");
+        return false;
+    }
+
+    const ledc_timer_config_t timer = {
+        .speed_mode = kNeckServoSpeedMode,
+        .duty_resolution = LEDC_TIMER_13_BIT,
+        .timer_num = kNeckServoTimer,
+        .freq_hz = kNeckServoFrequencyHz,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    esp_err_t error = ledc_timer_config(&timer);
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "Could not configure neck servo timer: %s", esp_err_to_name(error));
+        return false;
+    }
+
+    const ledc_channel_config_t channel = {
+        .gpio_num = NECK_PAN_SERVO_PIN,
+        .speed_mode = kNeckServoSpeedMode,
+        .channel = kNeckServoChannel,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = kNeckServoTimer,
+        .duty = NeckServoDuty(90),
+        .hpoint = 0,
+    };
+    error = ledc_channel_config(&channel);
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "Could not configure neck servo channel: %s", esp_err_to_name(error));
+        return false;
+    }
+
+    neck_servo_angle = 90;
+    neck_servo_ready = true;
+    return SmoothMoveNeck(90, 300);
+}
+
+void ShakeNoNeckTask(void*) {
+    auto* display = Board::GetInstance().GetDisplay();
+    if (xSemaphoreTakeRecursive(neck_servo_mutex, portMAX_DELAY) != pdTRUE) {
+        ESP_LOGE(TAG, "Could not lock neck servo for shake");
+        vTaskDelete(nullptr);
+        return;
+    }
+    if (display != nullptr) {
+        if (!display->SetEmotion("angry")) {
+            ESP_LOGW(TAG, "Display does not support the angry emotion");
+        }
+    }
+    constexpr int angles[] = {60, 120, 65, 115, 90};
+    for (const int angle : angles) {
+        if (!SmoothMoveNeck(angle, 300)) {
+            break;
+        }
+    }
+    if (display != nullptr) {
+        if (!display->SetEmotion("neutral")) {
+            ESP_LOGW(TAG, "Display does not support the neutral emotion");
+        }
+    }
+    xSemaphoreGiveRecursive(neck_servo_mutex);
+    vTaskDelete(nullptr);
+}
+
+void DizzyNeckTask(void*) {
+    auto* display = Board::GetInstance().GetDisplay();
+    if (xSemaphoreTakeRecursive(neck_servo_mutex, portMAX_DELAY) != pdTRUE) {
+        ESP_LOGE(TAG, "Could not lock neck servo for dizzy motion");
+        vTaskDelete(nullptr);
+        return;
+    }
+    for (int repetition = 0; repetition < 3; ++repetition) {
+        if (!SmoothMoveNeck(70, 100) || !SmoothMoveNeck(110, 100)) {
+            xSemaphoreGiveRecursive(neck_servo_mutex);
+            vTaskDelete(nullptr);
+            return;
+        }
+    }
+    if (!SmoothMoveNeck(10, 250) || !SmoothMoveNeck(170, 250) ||
+        !SmoothMoveNeck(90, 300)) {
+        xSemaphoreGiveRecursive(neck_servo_mutex);
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    if (display != nullptr) {
+        if (!display->SetEmotion("confused")) {
+            ESP_LOGW(TAG, "Display does not support the confused emotion");
+        }
+    }
+    vTaskDelay(pdMS_TO_TICKS(3500));
+    SmoothMoveNeck(90, 300);
+    if (display != nullptr) {
+        if (!display->SetEmotion("neutral")) {
+            ESP_LOGW(TAG, "Display does not support the neutral emotion");
+        }
+    }
+    xSemaphoreGiveRecursive(neck_servo_mutex);
+    vTaskDelete(nullptr);
+}
+
+ToolResult StartNeckTask(TaskFunction_t task, const char* name) {
+    if (xTaskCreate(task, name, 4096, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
+        return std::unexpected(std::string("Could not start ") + name + " task");
+    }
+    return true;
+}
+#endif
 
 bool IsValidApiKey(std::string_view key, std::size_t max_length) {
     return key.size() <= max_length &&
@@ -235,8 +418,33 @@ void McpServer::AddCommonTools() {
     }
     auto& board = Board::GetInstance();
 
-    // Do not add custom tools here.
-    // Custom tools must be added in the board's InitializeTools function.
+    // Board-specific neck controls below are gated to their target; other custom
+    // tools belong in the board's InitializeTools function.
+
+#if defined(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM) && CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
+    if (InitializeNeckServo()) {
+        AddTool("self.neck.turn", "Turn the neck smoothly to a curious conversational angle.",
+                PropertyList({Property("angle", kPropertyTypeInteger, 90, 45, 135)}),
+                [](const PropertyList& properties) -> ToolResult {
+                    if (!SmoothMoveNeck(properties["angle"].value<int>(), 300)) {
+                        return std::unexpected("Could not move neck servo");
+                    }
+                    return true;
+                });
+        AddTool("self.neck.shake_no",
+                "Shake the head left and right to express rejection with an angry face.",
+                PropertyList(), [](const PropertyList&) -> ToolResult {
+                    return StartNeckTask(ShakeNoNeckTask, "neck_shake_no");
+                });
+        AddTool("self.neck.dizzy",
+                "Shake rapidly, wiggle the neck widely, then show a confused face briefly.",
+                PropertyList(), [](const PropertyList&) -> ToolResult {
+                    return StartNeckTask(DizzyNeckTask, "neck_dizzy");
+                });
+    } else {
+        ESP_LOGE(TAG, "Neck servo tools are unavailable because servo initialization failed");
+    }
+#endif
 
     AddTool("self.get_device_status",
             "Provides the real-time information of the device, including the current status of the "

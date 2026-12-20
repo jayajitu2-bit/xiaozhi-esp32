@@ -79,7 +79,11 @@ LcdDisplay::LcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_
 
     // Load theme from settings
     Settings settings("display", false);
+#if defined(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM) && CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
+    std::string theme_name = settings.GetString("theme", "dark");
+#else
     std::string theme_name = settings.GetString("theme", "light");
+#endif
     current_theme_ = LvglThemeManager::GetInstance().GetTheme(theme_name);
 
     // Create a timer to hide the preview image
@@ -932,7 +936,11 @@ void LcdDisplay::SetupUI() {
 
     /* Bottom layer: emoji_box_ - centered display */
     emoji_box_ = lv_obj_create(screen);
+#if defined(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM) && CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
+    lv_obj_set_size(emoji_box_, LV_HOR_RES, LV_VER_RES);
+#else
     lv_obj_set_size(emoji_box_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+#endif
     lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_all(emoji_box_, 0, 0);
     lv_obj_set_style_border_width(emoji_box_, 0, 0);

@@ -468,6 +468,11 @@ void Application::CheckAssetsVersion() {
     // Apply assets
     assets.Apply();
     display->SetChatMessage("system", "");
+#if defined(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM) && CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
+    if (!display->SetEmotion("staticstate")) {
+        display->SetEmotion("neutral");
+    }
+#else
     // "robot_2" is declared only by a board shipping its own pack: esp-vocat maps it to
     // neutral.eaf, and the rgb-matrix display special-cases the string. None of the shared
     // esp_emote_assets packs (320_240, 360_360, 1024_600) declares it, so on every board that
@@ -476,6 +481,7 @@ void Application::CheckAssetsVersion() {
     if (!display->SetEmotion("robot_2")) {
         display->SetEmotion("neutral");
     }
+#endif
 }
 
 void Application::CheckNewVersion() {
